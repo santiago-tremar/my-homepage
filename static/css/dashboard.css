@@ -124,6 +124,28 @@
   width: 100%;
 }
 
+/* Keep the generated expenditure report compact and consistent with dashboard tables. */
+.dashboard-expenditure-table {
+  min-width: max-content;
+  margin-bottom: 0;
+}
+
+.dashboard-expenditure-table th,
+.dashboard-expenditure-table td {
+  padding: 0.75rem 1rem;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.dashboard-expenditure-table th {
+  background: #383838;
+  color: #f7f7f7;
+  font-size: 0.74rem;
+  font-weight: 750;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
 /* Keep all date groups on one line and remove extra space below the table. */
 .dashboard-yield-table {
   min-width: max-content;

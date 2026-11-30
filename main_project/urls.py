@@ -23,4 +23,5 @@ urlpatterns = [
     path('', TemplateView.as_view(template_name='home.html'), name='home'),
     path('demo/', TemplateView.as_view(template_name='demo.html'), name='demo-index'),
     path('demo/quality/', include('quality_dashboards.urls')),
+    path('demo/exceler/', include('excel_reporters.urls')),
 ]

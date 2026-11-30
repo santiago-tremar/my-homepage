@@ -1,0 +1,162 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}Automatic Excel{% endblock title %}
+
+{% block extra_head %}
+  <link href="{% static 'css/dashboard.css' %}" rel="stylesheet">
+{% endblock extra_head %}
+
+{% block content %}
+<main class="container py-5 dashboard-font-scope">
+  <div class="row justify-content-center">
+    <div class="col-lg-10">
+      <div class="dashboard-heading">
+        <h1 class="mb-0">Automatic Excel</h1>
+      </div>
+      <p class="text-body-secondary mb-4">
+        Generate a plain, randomized expenditure report, which will be automatically summarized and styled as a complete Excel workbook.
+      </p>
+
+      <div class="d-flex flex-wrap gap-2 mb-4">
+        <form id="generate-report-form" method="post" action="{% url 'generate-data' %}" class="mb-0">
+          {% csrf_token %}
+          <button id="generate-report-button" type="submit" class="btn btn-outline-primary">
+            Generate Data
+          </button>
+        </form>
+        <a
+          id="download-report-button"
+          href="{% url 'download-expenditure-report' %}"
+          class="btn btn-outline-success{% if not report_ready %} d-none{% endif %}"
+        >Download Excel</a>
+      </div>
+
+      <p id="report-status" class="text-body-secondary" role="status" aria-live="polite">
+        {% if example %}Showing the most recently generated example.{% else %}Click the button to generate a report example.{% endif %}
+      </p>
+      <div id="report-error" class="alert alert-danger d-none" role="alert"></div>
+
+      <section class="dashboard-report-section" aria-labelledby="report-heading">
+        <div class="dashboard-report-heading">
+          <h2 id="report-heading">Report details</h2>
+        </div>
+        <div id="report-content" class="table-responsive dashboard-yield-table-wrapper">
+          <p class="dashboard-empty-state mb-0">Generate a report to see expenditure details.</p>
+        </div>
+      </section>
+    </div>
+  </div>
+</main>
+
+{{ example|json_script:"initial-example" }}
+<script>
+  const form = document.getElementById("generate-report-form");
+  const button = document.getElementById("generate-report-button");
+  const downloadButton = document.getElementById("download-report-button");
+  const status = document.getElementById("report-status");
+  const error = document.getElementById("report-error");
+  const content = document.getElementById("report-content");
+  const columnLabels = {
+    annual: "Annual Budget",
+    monthly: "Monthly allocated budget",
+    exercised_this_month: "Expenditures of the month",
+  };
+  const currencyColumns = new Set(["annual", "monthly", "exercised_this_month"]);
+
+  function displayValue(value, column) {
+    if (value === null || value === undefined || value === "") {
+      return "—";
+    }
+    if (typeof value === "number") {
+      const formatted = new Intl.NumberFormat(undefined, {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      }).format(value);
+      if (currencyColumns.has(column)) {
+        return `$${formatted}`;
+      }
+      return column.includes("%") ? `${(value * 100).toFixed(2)}%` : formatted;
+    }
+    return String(value);
+  }
+
+  function renderReport(report) {
+    const table = document.createElement("table");
+    table.className = "table table-striped table-hover align-middle dashboard-expenditure-table";
+
+    const caption = document.createElement("caption");
+    caption.className = "visually-hidden";
+    caption.textContent = "Generated expenditure report";
+    table.append(caption);
+
+    const thead = document.createElement("thead");
+    const headerRow = document.createElement("tr");
+    for (const column of report.columns) {
+      const header = document.createElement("th");
+      header.scope = "col";
+      header.textContent = columnLabels[column] || column;
+      headerRow.append(header);
+    }
+    thead.append(headerRow);
+    table.append(thead);
+
+    const tbody = document.createElement("tbody");
+    for (const row of report.rows) {
+      const tableRow = document.createElement("tr");
+      for (const column of report.columns) {
+        const cell = document.createElement("td");
+        cell.textContent = displayValue(row[column], column);
+        tableRow.append(cell);
+      }
+      tbody.append(tableRow);
+    }
+
+    if (report.rows.length === 0) {
+      const emptyRow = document.createElement("tr");
+      const emptyCell = document.createElement("td");
+      emptyCell.colSpan = Math.max(report.columns.length, 1);
+      emptyCell.className = "dashboard-empty-state";
+      emptyCell.textContent = "This report has no expenditure rows.";
+      emptyRow.append(emptyCell);
+      tbody.append(emptyRow);
+    }
+
+    table.append(tbody);
+    content.replaceChildren(table);
+  }
+
+  const initialExample = JSON.parse(document.getElementById("initial-example").textContent);
+  if (initialExample) {
+    renderReport(initialExample);
+  }
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    button.disabled = true;
+    error.classList.add("d-none");
+    status.textContent = "Generating report…";
+
+    try {
+      const response = await fetch(form.action, {
+        method: form.method,
+        body: new FormData(form),
+        headers: { "Accept": "application/json" },
+      });
+      if (!response.ok) {
+        throw new Error(`Report generation failed (${response.status}).`);
+      }
+
+      renderReport(await response.json());
+      status.textContent = "Report generated successfully.";
+      downloadButton.classList.remove("d-none");
+    } catch (requestError) {
+      error.textContent = requestError.message || "Unable to generate the report.";
+      error.classList.remove("d-none");
+      status.textContent = "The report could not be generated.";
+    } finally {
+      button.disabled = false;
+    }
+  });
+</script>
+{% endblock content %}

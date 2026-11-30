@@ -1,8 +1,13 @@
+from io import BytesIO
+from datetime import date
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 import numpy as np
 import pandas as pd
+from openpyxl import load_workbook
 from django.test import TestCase
+from django.urls import reverse
 
 from excel_reporters.scripts import utils
 
@@ -122,7 +127,6 @@ class ReportUtilitiesTests(TestCase):
             summary["Account Description"] == "GRAND TOTAL"
         ].iloc[0]
 
-        self.assertEqual(payroll["Current-Month Actual Expenditures"], 90)
         self.assertEqual(payroll["YTD Actual Expenditures"], 170)
         self.assertAlmostEqual(
             payroll["YTD Expenditures as % of Annual Budget"], 170 / 1200
@@ -130,3 +134,226 @@ class ReportUtilitiesTests(TestCase):
         self.assertEqual(payroll["Remaining Annual Budget"], 1030)
         self.assertEqual(grand_total["Approved Annual Budget"], 4200)
         self.assertEqual(grand_total["YTD Actual Expenditures"], 570)
+
+    def test_summary_report_excludes_subtotals_and_account_code_headers(self):
+        report = pd.DataFrame(
+            [
+                {
+                    "Account Code": "100-000-000",
+                    "Account Description": "OPERATING EXPENDITURES",
+                    "Approved Annual Budget": np.nan,
+                    "Monthly Budget Allocation": np.nan,
+                    "Current-Month Actual Expenditures": np.nan,
+                    "Current-Month Budget Utilization (%)": np.nan,
+                    "YTD Actual Expenditures": np.nan,
+                    "Remaining Annual Budget": np.nan,
+                    "YTD Expenditures as % of Annual Budget": np.nan,
+                },
+                {
+                    "Account Code": "100-001-000",
+                    "Account Description": "Payroll",
+                    "Approved Annual Budget": 1000,
+                    "Monthly Budget Allocation": 100,
+                    "Current-Month Actual Expenditures": 25,
+                    "Current-Month Budget Utilization (%)": 0.25,
+                    "YTD Actual Expenditures": 25,
+                    "Remaining Annual Budget": 975,
+                    "YTD Expenditures as % of Annual Budget": 0.025,
+                },
+                {
+                    "Account Code": "",
+                    "Account Description": "SUBTOTAL",
+                    "Approved Annual Budget": 1000,
+                    "Monthly Budget Allocation": 100,
+                    "Current-Month Actual Expenditures": 25,
+                    "Current-Month Budget Utilization (%)": 0.25,
+                    "YTD Actual Expenditures": 25,
+                    "Remaining Annual Budget": 975,
+                    "YTD Expenditures as % of Annual Budget": 0.025,
+                },
+                {
+                    "Account Code": "200-000-000",
+                    "Account Description": "CAPITAL EXPENDITURES",
+                    "Approved Annual Budget": np.nan,
+                    "Monthly Budget Allocation": np.nan,
+                    "Current-Month Actual Expenditures": np.nan,
+                    "Current-Month Budget Utilization (%)": np.nan,
+                    "YTD Actual Expenditures": np.nan,
+                    "Remaining Annual Budget": np.nan,
+                    "YTD Expenditures as % of Annual Budget": np.nan,
+                },
+                {
+                    "Account Code": "200-001-000",
+                    "Account Description": "Equipment",
+                    "Approved Annual Budget": 500,
+                    "Monthly Budget Allocation": 50,
+                    "Current-Month Actual Expenditures": 10,
+                    "Current-Month Budget Utilization (%)": 0.2,
+                    "YTD Actual Expenditures": 10,
+                    "Remaining Annual Budget": 490,
+                    "YTD Expenditures as % of Annual Budget": 0.02,
+                },
+            ]
+        )
+
+        summary = utils.summary_report(report)
+
+        self.assertEqual(
+            set(summary["Account Description"]),
+            {"Payroll", "Equipment", "GRAND TOTAL"},
+        )
+        grand_total = summary.loc[
+            summary["Account Description"] == "GRAND TOTAL"
+        ].iloc[0]
+        self.assertEqual(grand_total["Approved Annual Budget"], 1500)
+        self.assertEqual(grand_total["YTD Actual Expenditures"], 35)
+
+    def test_excel_styler_formats_report_columns_using_standard_names(self):
+        report = pd.DataFrame(
+            {
+                "Account Code": ["100-000-000", "100-001-000"],
+                "Account Description": ["OPERATING EXPENDITURES", "Payroll"],
+                "Approved Annual Budget": [np.nan, 1200],
+                "Monthly Budget Allocation": [np.nan, 100],
+                "Current-Month Actual Expenditures": [np.nan, 80],
+                "Current-Month Budget Utilization (%)": [np.nan, 0.8],
+                "YTD Actual Expenditures": [np.nan, 80],
+                "Remaining Annual Budget": [np.nan, 1120],
+                "YTD Expenditures as % of Annual Budget": [np.nan, 80 / 1200],
+            }
+        )
+        summary = pd.DataFrame(
+            {
+                "Account Description": ["Payroll", "GRAND TOTAL"],
+                "Approved Annual Budget": [1200, 1200],
+                "YTD Actual Expenditures": [80, 80],
+                "YTD Expenditures as % of Annual Budget": [80 / 1200, 80 / 1200],
+                "Remaining Annual Budget": [1120, 1120],
+            }
+        )
+
+        with TemporaryDirectory() as directory:
+            path = f"{directory}/report.xlsx"
+            utils.excel_styler(report, path, summary)
+            workbook = load_workbook(path)
+
+        detail_sheet = workbook["Sheet1"]
+        self.assertEqual(detail_sheet["C3"].number_format, "$#,##0.00")
+        self.assertEqual(detail_sheet["F3"].number_format, "0.0%")
+        self.assertEqual(detail_sheet["A2"].fill.fgColor.rgb, "00FFF88B")
+        self.assertEqual(detail_sheet["A2"].border.top.style, "thick")
+        self.assertEqual(detail_sheet["A2"].border.bottom.style, "thick")
+        self.assertIsNone(detail_sheet["A2"].border.left)
+        self.assertIsNone(detail_sheet["A2"].border.right)
+        self.assertGreaterEqual(
+            detail_sheet.column_dimensions["B"].width,
+            len("OPERATING EXPENDITURES") + 2,
+        )
+        self.assertTrue(detail_sheet["F1"].alignment.wrap_text)
+        self.assertEqual(
+            detail_sheet.column_dimensions["F"].width,
+            len("80.0%") * 2,
+        )
+        self.assertEqual(workbook["Sheet2"]["B2"].number_format, "$#,##0.00")
+        self.assertEqual(workbook["Sheet2"]["A3"].fill.fgColor.rgb, "00FFF88B")
+
+    def test_excel_styler_returns_a_workbook_buffer_without_save_path(self):
+        report = self.make_result()
+
+        output = utils.excel_styler(report)
+
+        workbook = load_workbook(output)
+        self.assertEqual(workbook["Sheet1"]["A1"].value, "Account Code")
+        self.assertEqual(workbook["Sheet1"]["C1"].value, "Approved Annual Budget")
+
+
+class ExpendituresViewTests(TestCase):
+    def test_get_displays_saved_example_instead_of_complete_results(self):
+        example = {"columns": ["Example"], "rows": [{"Example": "sample"}]}
+        session = self.client.session
+        session["last_expenditure_example"] = example
+        session["last_expenditure_report"] = {
+            "columns": ["Complete result"],
+            "rows": [{"Complete result": "not for display"}],
+        }
+        session.save()
+
+        response = self.client.get(reverse("generate-data"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["example"], example)
+
+    @patch("excel_reporters.views.timezone.localdate", return_value=date(2026, 1, 1))
+    @patch("excel_reporters.views.final_touches")
+    @patch("excel_reporters.views.result_calculation")
+    @patch("excel_reporters.views.generate_bulk_expenditures")
+    def test_post_returns_and_saves_example_separately_from_complete_results(
+        self,
+        generate_reports,
+        calculate_results,
+        finalize_results,
+        _localdate,
+    ):
+        example_frame = pd.DataFrame({"Example": ["sample"]})
+        results_frame = pd.DataFrame({"Complete result": ["not for display"]})
+        generate_reports.return_value = {"report_1": example_frame}
+        calculate_results.return_value = results_frame
+        finalize_results.return_value = results_frame
+
+        response = self.client.post(reverse("generate-data"))
+
+        example = {"columns": ["Example"], "rows": [{"Example": "sample"}]}
+        self.assertEqual(response.json(), example)
+        self.assertEqual(self.client.session["last_expenditure_example"], example)
+        self.assertEqual(
+            self.client.session["last_expenditure_report"],
+            {"columns": ["Complete result"], "rows": [{"Complete result": "not for display"}]},
+        )
+
+    def test_download_returns_styled_workbook_attachment(self):
+        session = self.client.session
+        session["last_expenditure_report"] = {
+            "columns": [
+                "Account Code",
+                "Account Description",
+                "Approved Annual Budget",
+                "Monthly Budget Allocation",
+                "Current-Month Actual Expenditures",
+                "Current-Month Budget Utilization (%)",
+                "YTD Actual Expenditures",
+                "Remaining Annual Budget",
+                "YTD Expenditures as % of Annual Budget",
+            ],
+            "rows": [
+                {
+                    "Account Code": "100-001-000",
+                    "Account Description": "Payroll",
+                    "Approved Annual Budget": 1200,
+                    "Monthly Budget Allocation": 100,
+                    "Current-Month Actual Expenditures": 80,
+                    "Current-Month Budget Utilization (%)": 0.8,
+                    "YTD Actual Expenditures": 80,
+                    "Remaining Annual Budget": 1120,
+                    "YTD Expenditures as % of Annual Budget": 80 / 1200,
+                }
+            ],
+        }
+        session.save()
+
+        response = self.client.get(reverse("download-expenditure-report"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response["Content-Type"],
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        self.assertIn("attachment; filename=", response["Content-Disposition"])
+        workbook = load_workbook(BytesIO(b"".join(response.streaming_content)))
+        self.assertEqual(workbook.sheetnames, ["Sheet1", "Sheet2"])
+        self.assertEqual(workbook["Sheet1"]["A1"].value, "Account Code")
+        self.assertEqual(workbook["Sheet2"]["A1"].value, "Account Description")
+
+    def test_download_requires_a_generated_report(self):
+        response = self.client.get(reverse("download-expenditure-report"))
+
+        self.assertEqual(response.status_code, 404)

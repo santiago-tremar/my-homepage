@@ -1,14 +1,12 @@
+from io import BytesIO
+from numbers import Number
+
 import pandas as pd
 import numpy as np
 
-from pathlib import Path
-from datetime import datetime
 
-
-# SCRIPT_DIR = Path(__file__).resolve().parent
-# randomizer_data_path = SCRIPT_DIR / 'text' / 'randomizer.csv'
-
-# base_data = pd.read_csv(randomizer_data_path)
+## This entire app is based on one of my side-projects, available here: 
+# https://github.com/santiago-tremar/custom-budget-report-generator
 
 def generate_single_expenditures(base_data):
     """ Generate the data to be turned into Excel report. """
@@ -32,14 +30,12 @@ def generate_bulk_expenditures(month, base_data):
 
     # Create a dictionary for every month up to now.
     results = {
-        f'report_{ i + 1 }': generate_single_expenditures(base_data.copy()) # Avoir reusing and overwriting dataframes. 
+        f'report_{ i + 1 }': generate_single_expenditures(base_data.copy()) # Avoid reusing and overwriting dataframes. 
         for i in range(month)
     }
 
     return results
 
-# Call the function.
-# individual_reports = generate_bulk_expenditures(month)
 
 def result_calculation(individual_report_dictionary, month):
     """ Calulate Resulting Report's Data. """
@@ -66,6 +62,11 @@ def result_calculation(individual_report_dictionary, month):
         working_df['Approved Annual Budget'] - working_df['YTD Actual Expenditures']
     )
     working_df['YTD Expenditures as % of Annual Budget'] = working_df['YTD Actual Expenditures'] / working_df['Approved Annual Budget']
+
+    # Clear rows with Account category name.
+    other_columns = working_df.columns.difference(['Account Code','Account Description'])
+    cond1 = working_df['Account Code'].astype(str).str.endswith('000-000')
+    working_df.loc[cond1, other_columns] = np.nan
 
     return working_df
 
@@ -100,6 +101,7 @@ def final_touches(results):
     final_result = results.groupby('group_key', group_keys=False).apply(add_totals)
    #final_result = final_result.drop(columns=['group_key'])
     final_result['YTD Expenditures as % of Annual Budget'] = final_result['YTD Actual Expenditures'] / final_result['Approved Annual Budget']
+    final_result['Current-Month Budget Utilization (%)'] = final_result['Current-Month Actual Expenditures'] / final_result['Monthly Budget Allocation']
     empty_accounts = (
         final_result['Account Code'].isna()
         | final_result['Account Code'].astype(str).str.strip().eq('')
@@ -109,7 +111,21 @@ def final_touches(results):
 
 def summary_report(results):
     """ Create secondary report, grouped by account description. """
-    working_result = results.drop(columns=['Account Code','Monthly Budget Allocation','YTD Expenditures as % of Annual Budget','Remaining Annual Budget','Current-Month Budget Utilization (%)'])
+    subtotal_rows = results['Account Description'].eq('SUBTOTAL')
+    header_rows = results['Account Code'].astype(str).str.endswith(
+        '000-000',
+        na=False,
+    )
+    results = results.loc[~(subtotal_rows | header_rows)]
+
+    # Drop columns that are not needed.
+    working_result = results.drop(columns=[
+        'Account Code',
+        'Current-Month Actual Expenditures',
+        'Monthly Budget Allocation',
+        'YTD Expenditures as % of Annual Budget',
+        'Remaining Annual Budget',
+        'Current-Month Budget Utilization (%)'])
     working_result = working_result.groupby(
         'Account Description',
         as_index=False,
@@ -118,13 +134,150 @@ def summary_report(results):
     working_result['YTD Expenditures as % of Annual Budget'] = working_result['YTD Actual Expenditures'] / working_result['Approved Annual Budget']
     working_result['Remaining Annual Budget'] = working_result['Approved Annual Budget'] - working_result['YTD Actual Expenditures']
 
-    subtotal = {column: np.nan for column in working_result.columns}
-    subtotal['Account Description'] = 'GRAND TOTAL'
-    subtotal['Approved Annual Budget'] = working_result['Approved Annual Budget'].sum()
-    subtotal['YTD Actual Expenditures'] = working_result['YTD Actual Expenditures'].sum()
+    grandtotal = {column: np.nan for column in working_result.columns}
+    grandtotal['Account Description'] = 'GRAND TOTAL'
+    grandtotal['Approved Annual Budget'] = working_result['Approved Annual Budget'].sum()
+    grandtotal['YTD Actual Expenditures'] = working_result['YTD Actual Expenditures'].sum()
+    grandtotal['YTD Expenditures as % of Annual Budget'] = grandtotal['YTD Actual Expenditures'] / grandtotal['Approved Annual Budget']
+    grandtotal['Remaining Annual Budget'] = working_result['Remaining Annual Budget'].sum()
     working_result = pd.concat(
-        [working_result, pd.DataFrame([subtotal])],
+        [working_result, pd.DataFrame([grandtotal])],
         ignore_index=True,
     )
 
     return working_result
+
+def excel_styler(dataframe, save_path=None, summary_dataframe=None):
+    from openpyxl import load_workbook
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+    report_dataframes = [dataframe]
+    if summary_dataframe is not None:
+        report_dataframes.append(summary_dataframe)
+    if any(
+        not {'Account Code', 'Account Description'}.intersection(report.columns)
+        for report in report_dataframes
+    ):
+        raise ValueError(
+            "Each dataframe must contain an 'Account Code' or 'Account Description' column."
+        )
+
+    money_columns = [
+        'Approved Annual Budget',
+        'Monthly Budget Allocation',
+        'Current-Month Actual Expenditures',
+        'YTD Actual Expenditures',
+        'Remaining Annual Budget',
+    ]
+    workbook_buffer = BytesIO()
+    with pd.ExcelWriter(workbook_buffer, engine='openpyxl') as writer:
+        dataframe.to_excel(writer, sheet_name='Sheet1', index=False)
+        if summary_dataframe is not None:
+            summary_dataframe.to_excel(writer, sheet_name='Sheet2', index=False)
+
+    workbook_buffer.seek(0)
+    workbook = load_workbook(workbook_buffer)
+
+    header_font = Font(name='Calibri', size=11, bold=True, color='FFFFFF')
+    header_fill = PatternFill(fill_type='solid', fgColor='1F4E78')
+    regular_font = Font(name='Calibri', size=11)
+    highlighted_font = Font(
+        name='Calibri',
+        size=13,
+        bold=True,
+        italic=True,
+        color='000000',
+    )
+    highlighted_fill = PatternFill(fill_type='solid', fgColor='FFF88B')
+    highlighted_border = Border(
+        top=Side(style='thick', color='000000'),
+        bottom=Side(style='thick', color='000000'),
+    )
+    centered = Alignment(horizontal='center', vertical='center', wrap_text=True)
+
+    def content_length(cell):
+        value = cell.value
+        if value is None:
+            return 0
+        if isinstance(value, Number) and cell.number_format == '$#,##0.00':
+            return len(f'${value:,.2f}')
+        if isinstance(value, Number) and cell.number_format == '0.0%':
+            return len(f'{value:.1%}')
+        return len(str(value))
+
+    for worksheet in workbook.worksheets:
+        worksheet.freeze_panes = 'A2'
+        column_positions = {
+            cell.value: cell.column
+            for cell in worksheet[1]
+        }
+        for cell in worksheet[1]:
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = centered
+
+        for column in money_columns:
+            if column in column_positions:
+                column_index = column_positions[column]
+                for row in range(2, worksheet.max_row + 1):
+                    worksheet.cell(row=row, column=column_index).number_format = '$#,##0.00'
+
+        for column in (
+            'Current-Month Budget Utilization (%)',
+            'YTD Expenditures as % of Annual Budget',
+        ):
+            if column in column_positions:
+                column_index = column_positions[column]
+                for row in range(2, worksheet.max_row + 1):
+                    worksheet.cell(row=row, column=column_index).number_format = '0.0%'
+
+        key_column = (
+            'Account Code'
+            if 'Account Code' in column_positions
+            else 'Account Description'
+        )
+        key_column_index = column_positions.get(key_column)
+        for row in range(2, worksheet.max_row + 1):
+            key_value = (
+                worksheet.cell(row=row, column=key_column_index).value
+                if key_column_index is not None
+                else None
+            )
+            key = '' if key_value is None else str(key_value).strip()
+            if key_column == 'Account Code':
+                highlight_row = not key or key.endswith('000-000')
+            else:
+                highlight_row = key in {'SUBTOTAL', 'GRAND TOTAL'}
+
+            for column in range(1, worksheet.max_column + 1):
+                cell = worksheet.cell(row=row, column=column)
+                cell.font = highlighted_font if highlight_row else regular_font
+                if highlight_row:
+                    cell.fill = highlighted_fill
+                    cell.border = highlighted_border
+
+        for column_cells in worksheet.columns:
+            numeric_lengths = [
+                content_length(cell)
+                for cell in column_cells[1:]
+                if isinstance(cell.value, Number)
+            ]
+            if numeric_lengths:
+                width = max(numeric_lengths) * 2
+            else:
+                max_length = max(
+                    (content_length(cell) for cell in column_cells[1:]),
+                    default=0,
+                )
+                width = max(max_length + 2, 10)
+            worksheet.column_dimensions[column_cells[0].column_letter].width = width
+
+    output = BytesIO()
+    workbook.save(output)
+    output.seek(0)
+
+    if save_path is not None:
+        with open(save_path, 'wb') as destination:
+            destination.write(output.getbuffer())
+
+    return output
